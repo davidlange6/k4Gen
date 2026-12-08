@@ -1,0 +1,16 @@
+# Whizard steering template for the ExternalGeneratorTool example: e+e- -> mu+mu- at 240 GeV.
+# run_whizard.sh replaces @NEVENTS@, @SEED@ and @SAMPLE@ (output path without the .hepmc suffix).
+model = SM
+process eemm = e1, E1 => e2, E2
+sqrts = 240 GeV
+cuts = all abs (cos (Theta)) < 0.95 [e2:E2]
+
+seed = @SEED@
+integrate (eemm) { iterations = 3:5000 }
+
+?unweighted = true
+n_events = @NEVENTS@
+$sample = "@SAMPLE@"
+sample_format = hepmc
+?write_raw = false
+simulate (eemm)

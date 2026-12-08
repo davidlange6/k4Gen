@@ -22,6 +22,16 @@ source /cvmfs/sw.hsf.org/key4hep/setup.sh
 * HepMC3
 * HepPDT
 
+Optional, for the `ExternalGeneratorTool` examples and tests (the tests are skipped if
+the programs are not found): Whizard, KKMCee.
+
+## Documentation
+
+* [k4Gen/doc/README.md](k4Gen/doc/README.md): overview of the components
+* [k4Gen/doc/RunningPythia.md](k4Gen/doc/RunningPythia.md): running Pythia
+* [k4Gen/doc/ExternalGenerator.md](k4Gen/doc/ExternalGenerator.md): running external generators
+  (Whizard, KKMCee, ...) as separate processes with `ExternalGeneratorTool`
+
 
 ## Building
 

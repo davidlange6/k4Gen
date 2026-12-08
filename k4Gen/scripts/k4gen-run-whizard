@@ -1,0 +1,47 @@
+#!/bin/bash
+# Run Whizard for k4Gen's ExternalGeneratorTool.
+#
+# Usage: k4gen-run-whizard <nEvents> <seed> <outputFile.hepmc> <sindarinTemplate> [whizard options]
+#
+# The template is a Whizard steering file in which @NEVENTS@, @SEED@ and @SAMPLE@ are
+# replaced; it has to set sample_format = hepmc. Whizard compiles the process library in a
+# fresh work directory below the current one, which is removed afterwards unless
+# K4GEN_KEEP_WHIZARD_WORKDIR is set. The output file may be a named pipe.
+set -euo pipefail
+
+if [ $# -lt 4 ]; then
+  echo "Usage: $0 <nEvents> <seed> <outputFile.hepmc> <sindarinTemplate> [whizard options]" >&2
+  exit 2
+fi
+nevents=$1
+seed=$2
+output=$3
+template=$4
+shift 4
+
+case "${output}" in
+  *.hepmc) ;;
+  *) echo "$0: the output file has to end in .hepmc (Whizard adds the suffix itself)" >&2; exit 2 ;;
+esac
+if [ ! -r "${template}" ]; then
+  echo "$0: cannot read the template ${template}" >&2
+  exit 2
+fi
+command -v whizard > /dev/null || { echo "$0: whizard not found in PATH" >&2; exit 2; }
+
+# Whizard writes <sample>.hepmc; give it an absolute path since it runs in the work directory
+output_abs=$(cd "$(dirname "${output}")" && pwd)/$(basename "${output}")
+sample=${output_abs%.hepmc}
+
+workdir=$(mktemp -d "${PWD}/whizard_work.XXXXXX")
+if [ -z "${K4GEN_KEEP_WHIZARD_WORKDIR:-}" ]; then
+  trap 'rm -rf "${workdir}"' EXIT
+fi
+
+sed -e "s|@NEVENTS@|${nevents}|g" -e "s|@SEED@|${seed}|g" -e "s|@SAMPLE@|${sample}|g" \
+  "${template}" > "${workdir}/steering.sin"
+
+cd "${workdir}"
+echo "k4gen-run-whizard: ${nevents} events, seed ${seed}, output ${output_abs}, work directory ${workdir}"
+# Whizard's own messages go to stdout; its exit code is the script's
+whizard "$@" steering.sin

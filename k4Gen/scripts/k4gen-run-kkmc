@@ -1,0 +1,45 @@
+#!/bin/bash
+# Run KKMCee for k4Gen's ExternalGeneratorTool.
+#
+# Usage: k4gen-run-kkmc <nEvents> <seed> <outputFile> [KKMCee options]
+#
+# The KKMCee options select the process, e.g. "-f Mu -e 91.2" or "-c my_config.input"
+# (see KKMCee --help); -n, -s and -o are set from the first three arguments. KKMCee writes
+# HepMC3 ascii. It writes its steering and table files into the current directory, so it runs
+# in a fresh work directory below the current one, which is removed afterwards unless
+# K4GEN_KEEP_KKMC_WORKDIR is set. The output file may be a named pipe.
+set -euo pipefail
+
+if [ $# -lt 3 ]; then
+  echo "Usage: $0 <nEvents> <seed> <outputFile> [KKMCee options]" >&2
+  exit 2
+fi
+nevents=$1
+seed=$2
+output=$3
+shift 3
+
+command -v KKMCee > /dev/null || { echo "$0: KKMCee not found in PATH" >&2; exit 2; }
+
+# KKMCee runs in the work directory: give it an absolute path, and absolute config files
+output_abs=$(cd "$(dirname "${output}")" && pwd)/$(basename "${output}")
+args=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -c|--config|--tauopt)
+      args+=("$1" "$(cd "$(dirname "$2")" && pwd)/$(basename "$2")")
+      shift 2 ;;
+    *)
+      args+=("$1")
+      shift ;;
+  esac
+done
+
+workdir=$(mktemp -d "${PWD}/kkmc_work.XXXXXX")
+if [ -z "${K4GEN_KEEP_KKMC_WORKDIR:-}" ]; then
+  trap 'rm -rf "${workdir}"' EXIT
+fi
+
+cd "${workdir}"
+echo "k4gen-run-kkmc: ${nevents} events, seed ${seed}, output ${output_abs}, work directory ${workdir}"
+KKMCee "${args[@]}" -n "${nevents}" -s "${seed}" -o "${output_abs}"

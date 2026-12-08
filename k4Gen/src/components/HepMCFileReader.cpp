@@ -1,5 +1,6 @@
 
 #include "HepMCFileReader.h"
+#include "HepMCUnitsHelper.h"
 
 #include "GaudiKernel/IEventProcessor.h"
 #include "GaudiKernel/IIncidentSvc.h"
@@ -40,13 +41,7 @@ StatusCode HepMCFileReader::getNextEvent(HepMC3::GenEvent& event) {
     return StatusCode::FAILURE;
   }
   // read_event takes the units from the file, convert them to GeV and mm
-  // set_units does not convert the event position (root vertex), so do it by hand
-  auto eventPos = event.event_pos();
-  HepMC3::Units::convert(eventPos, event.length_unit(), HepMC3::Units::MM);
-  event.set_units(HepMC3::Units::GEV, HepMC3::Units::MM);
-  if (!event.beams().empty()) {
-    event.beams().front()->production_vertex()->set_position(eventPos);
-  }
+  k4Gen::normaliseUnits(event);
   return StatusCode::SUCCESS;
 }
 
