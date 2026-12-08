@@ -4,6 +4,7 @@
 #include "GaudiKernel/AlgTool.h"
 #include "Generation/IHepMCProviderTool.h"
 
+#include <sys/resource.h>
 #include <sys/types.h>
 
 #include <memory>
@@ -33,6 +34,10 @@ class Reader;
  *  RenumberEvents is false, renumbered 0, 1, 2, ... since the jobs' event numbers overlap.
  *
  *  A non-zero exit code or a signal of the program is an error, as are too few events.
+ *
+ *  The CPU time of the jobs is not part of Gaudi's own timing: it is logged after the event loop
+ *  (stop()) and, with StoreResourceUsage, stored as metadata through putMetadata(), which
+ *  GenAlg::finalize() calls before the output is written.
  */
 class ExternalGeneratorTool : public AlgTool, virtual public IHepMCProviderTool {
 public:
@@ -40,9 +45,12 @@ public:
   ~ExternalGeneratorTool() override;
 
   StatusCode initialize() override;
+  StatusCode stop() override;
   StatusCode finalize() override;
 
   StatusCode getNextEvent(HepMC3::GenEvent& event) override;
+  /// Store the CPU time of the jobs as metadata (StoreResourceUsage)
+  StatusCode putMetadata() override;
 
 private:
   enum class Mode { File, Fifo };
@@ -59,6 +67,7 @@ private:
     pid_t pid{-1};              ///< -1 when not started or already reaped
     bool exited{false};         ///< the process has been reaped, its waitpid status is in status
     int status{0};
+    struct rusage usage{}; ///< CPU time of the process and the descendants it waited for, from wait4
     int nRead{0};
     std::shared_ptr<HepMC3::Reader> reader;
   };
@@ -86,6 +95,12 @@ private:
   void killAllJobs();
   /// Remove the output files or pipes if requested, and the job directories the tool created
   void cleanUp();
+  /// After the event loop: check for leftover events, wait for the jobs to exit and check their
+  /// status, report their CPU time. Called from stop() or, if the job never got there, from
+  /// finalize(). Failures end up in m_finishResult.
+  void finishJobs();
+  /// Log the CPU time used by the jobs (not part of Gaudi's own timing)
+  void reportResourceUsage();
 
   Gaudi::Property<std::string> m_executable{this, "Executable", "", "Program or script to run (searched in PATH)"};
   Gaudi::Property<std::vector<std::string>> m_arguments{
@@ -115,9 +130,14 @@ private:
       "Redirect stdout and stderr of the program to this file (with a _job<i> suffix if NumberOfJobs > 1)"};
   Gaudi::Property<bool> m_removeOutputFile{this, "RemoveOutputFile", true, "Delete the output files in finalize"};
   Gaudi::Property<bool> m_failOnLeftoverEvents{this, "FailOnLeftoverEvents", false,
-                                               "Fail in finalize if the program wrote more events than were used"};
+                                               "Fail the job if the program wrote more events than were used"};
   Gaudi::Property<int> m_exitTimeout{
-      this, "ExitTimeout", 60, "Fifo mode: seconds to wait in finalize for the programs to exit before killing them"};
+      this, "ExitTimeout", 60,
+      "Fifo mode: seconds to wait after the event loop for the programs to exit before killing them"};
+  Gaudi::Property<bool> m_storeResourceUsage{
+      this, "StoreResourceUsage", true,
+      "Store the user and system CPU time [s] of each job in the metadata, as <tool name>.UserCPUTime and "
+      "<tool name>.SystemCPUTime (needs the tool to be the provider of a GenAlg)"};
   Gaudi::Property<std::string> m_generatorName{
       this, "GeneratorName", "", "Generator name for the run info metadata (default: the executable name)"};
   Gaudi::Property<std::string> m_generatorVersion{this, "GeneratorVersion", "",
@@ -128,6 +148,8 @@ private:
   std::vector<Job> m_jobs;
   std::size_t m_nextJob{0};
   int m_nReadTotal{0};
+  bool m_jobsFinished{false};
+  StatusCode m_finishResult{StatusCode::SUCCESS};
   std::shared_ptr<HepMC3::GenRunInfo> m_runInfo;
 };
 

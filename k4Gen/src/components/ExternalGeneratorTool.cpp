@@ -26,6 +26,7 @@
 #include <cstring>
 #include <filesystem>
 #include <future>
+#include <numeric>
 #include <thread>
 
 extern char** environ;
@@ -269,9 +270,12 @@ bool ExternalGeneratorTool::pollJob(Job& job, bool block) {
     return true;
   }
   int status = 0;
+  struct rusage usage{};
   pid_t rc;
   do {
-    rc = waitpid(job.pid, &status, block ? 0 : WNOHANG);
+    // wait4 instead of waitpid: also returns the resources the job used, including those of the
+    // processes it started and waited for (e.g. the generator behind a wrapper script)
+    rc = wait4(job.pid, &status, block ? 0 : WNOHANG, &usage);
   } while (rc == -1 && errno == EINTR);
   if (rc == 0) {
     return false; // still running
@@ -284,6 +288,9 @@ bool ExternalGeneratorTool::pollJob(Job& job, bool block) {
   job.pid = -1;
   job.exited = true;
   job.status = status;
+  if (rc != -1) {
+    job.usage = usage;
+  }
   return true;
 }
 
@@ -476,12 +483,38 @@ void ExternalGeneratorTool::cleanUp() {
   }
 }
 
-StatusCode ExternalGeneratorTool::finalize() {
-  StatusCode result = StatusCode::SUCCESS;
-  int nRead = 0;
+void ExternalGeneratorTool::reportResourceUsage() {
+  // Only CPU time: ru_maxrss of a process started from Gaudi starts from the memory high-water
+  // mark of the Gaudi process itself, so it says nothing about the generator
+  const auto seconds = [](const timeval& tv) { return tv.tv_sec + tv.tv_usec * 1e-6; };
+  std::vector<double> userTimes, systemTimes;
+  for (const auto& job : m_jobs) {
+    if (!job.exited) {
+      continue;
+    }
+    userTimes.push_back(seconds(job.usage.ru_utime));
+    systemTimes.push_back(seconds(job.usage.ru_stime));
+    if (m_jobs.size() > 1) {
+      info() << "Job " << job.index << ": user CPU " << userTimes.back() << " s, system CPU " << systemTimes.back()
+             << " s" << endmsg;
+    }
+  }
+  if (userTimes.empty()) {
+    return;
+  }
+  const double totalUser = std::accumulate(userTimes.begin(), userTimes.end(), 0.);
+  const double totalSystem = std::accumulate(systemTimes.begin(), systemTimes.end(), 0.);
+  info() << "External generator CPU time, not included in Gaudi's timing: user " << totalUser << " s, system "
+         << totalSystem << " s" << (m_jobs.size() > 1 ? " (sum over jobs)" : "") << endmsg;
+}
+
+void ExternalGeneratorTool::finishJobs() {
+  if (m_jobsFinished) {
+    return;
+  }
+  m_jobsFinished = true;
 
   for (auto& job : m_jobs) {
-    nRead += job.nRead;
     // Like ExternalLHEProducer::endRun: events the job did not use point to a misconfiguration
     if (job.reader && job.nRead >= job.nEvents) {
       HepMC3::GenEvent extra;
@@ -490,7 +523,7 @@ StatusCode ExternalGeneratorTool::finalize() {
         msg << "External generator" << jobLabel(job) << " produced more events than the " << job.nRead
             << " that were used" << endmsg;
         if (m_failOnLeftoverEvents) {
-          result = StatusCode::FAILURE;
+          m_finishResult = StatusCode::FAILURE;
         }
       }
     }
@@ -518,17 +551,49 @@ StatusCode ExternalGeneratorTool::finalize() {
                << endmsg;
       } else {
         error() << "External generator " << m_executable.value() << jobLabel(job) << " " << problem << endmsg;
-        result = StatusCode::FAILURE;
+        m_finishResult = StatusCode::FAILURE;
       }
     }
   }
 
-  cleanUp();
-  info() << "Read " << nRead << " events from " << m_jobs.size() << " external generator job"
+  reportResourceUsage();
+  info() << "Read " << m_nReadTotal << " events from " << m_jobs.size() << " external generator job"
          << (m_jobs.size() > 1 ? "s" : "") << endmsg;
+}
 
+StatusCode ExternalGeneratorTool::putMetadata() {
+  finishJobs(); // normally done in stop() already
+  if (!m_storeResourceUsage) {
+    return StatusCode::SUCCESS;
+  }
+  const auto seconds = [](const timeval& tv) { return tv.tv_sec + tv.tv_usec * 1e-6; };
+  std::vector<double> userTimes, systemTimes;
+  for (const auto& job : m_jobs) {
+    if (job.exited) {
+      userTimes.push_back(seconds(job.usage.ru_utime));
+      systemTimes.push_back(seconds(job.usage.ru_stime));
+    }
+  }
+  if (!userTimes.empty()) {
+    k4FWCore::putParameter(name() + ".UserCPUTime", userTimes, this);
+    k4FWCore::putParameter(name() + ".SystemCPUTime", systemTimes, this);
+  }
+  return StatusCode::SUCCESS;
+}
+
+StatusCode ExternalGeneratorTool::stop() {
+  // Right after the event loop: wait for the generators while the job is still running, so that
+  // their status and CPU time are known before anything is finalized
+  finishJobs();
+  return AlgTool::stop();
+}
+
+StatusCode ExternalGeneratorTool::finalize() {
+  // Normally done in stop() already
+  finishJobs();
+  cleanUp();
   if (StatusCode sc = AlgTool::finalize(); sc.isFailure()) {
     return sc;
   }
-  return result;
+  return m_finishResult;
 }

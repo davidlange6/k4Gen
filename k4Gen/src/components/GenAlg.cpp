@@ -106,4 +106,16 @@ StatusCode GenAlg::execute(const EventContext&) const {
   return StatusCode::SUCCESS;
 }
 
-StatusCode GenAlg::finalize() { return Gaudi::Algorithm::finalize(); }
+StatusCode GenAlg::finalize() {
+  // End-of-run metadata of the providers: this is the last moment before the output is written
+  StatusCode sc = m_signalProvider->putMetadata();
+  if (m_pileUpProvider.get() != m_signalProvider.get()) {
+    if (StatusCode puSc = m_pileUpProvider->putMetadata(); puSc.isFailure()) {
+      sc = puSc;
+    }
+  }
+  if (StatusCode algSc = Gaudi::Algorithm::finalize(); algSc.isFailure()) {
+    return algSc;
+  }
+  return sc;
+}

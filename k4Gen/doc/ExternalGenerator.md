@@ -9,6 +9,7 @@ Running an external generator with ExternalGeneratorTool
 - [Configuration](#configuration)
 - [Writing a wrapper for another generator](#writing-a-wrapper-for-another-generator)
 - [Error handling](#error-handling)
+- [CPU time of the generators](#cpu-time-of-the-generators)
 - [Tests](#tests)
 - [Implementation notes](#implementation-notes)
 - [Limitations and possible extensions](#limitations-and-possible-extensions)
@@ -194,6 +195,7 @@ Configuration
 | `RemoveOutputFile` | `True` | Delete the output files in `finalize()` (named pipes are always deleted) |
 | `FailOnLeftoverEvents` | `False` | Fail instead of warning if the generator wrote more events than the job used |
 | `ExitTimeout` | `60` | Fifo mode: seconds to wait after the last event for the generator to exit before it is killed |
+| `StoreResourceUsage` | `True` | Store each job's user and system CPU time in the metadata ([CPU time](#cpu-time-of-the-generators)) |
 | `GeneratorName` | executable name | Name stored in the `GeneratorToolNames` metadata |
 | `GeneratorVersion` | `""` | Version stored in the `GeneratorToolVersions` metadata |
 
@@ -243,7 +245,7 @@ Error handling
 | Situation | Result |
 | --------- | ------ |
 | Executable not found or not executable | `initialize()` fails: `Could not start <exe>: No such file or directory` |
-| Generator exits with a non-zero code | Job fails: `External generator <exe> failed with exit code N` (in File mode in `initialize()`, in Fifo mode at the end of the stream or in `finalize()`) |
+| Generator exits with a non-zero code | Job fails: `External generator <exe> failed with exit code N` (in File mode in `initialize()`; in Fifo mode at the end of the stream, or right after the event loop if it fails after its last event, in which case the Gaudi job fails at the end) |
 | Generator killed by a signal | Job fails: `... was terminated by signal N (...)` |
 | Fewer events than requested | Job fails: `External generator produced fewer events (n) than were requested (N)` |
 | The Gaudi job asks for more events than `NumberOfEvents` | Job fails: `All N requested events have been read: set NumberOfEvents to the number of events the job processes` |
@@ -256,6 +258,34 @@ When `initialize()` fails, the tool stops all jobs it started and removes the ou
 Log files written with `LogFile` are kept. Set `KeepJobDirectories = True` to look at a failed job's working
 directory.
 
+CPU time of the generators
+--------------------------
+
+Gaudi's timing (`ChronoStatSvc`, the timing auditors, the job summary) only counts the CPU time of the Gaudi process
+itself, not that of its child processes. In File mode the generation shows up as a long, nearly CPU-free
+`initialize()` of the `GenAlg`. In Fifo mode it shows up as wall time of `GenAlg::execute`, spent waiting on the
+pipe.
+
+The tool therefore collects the CPU time of every job itself, with `wait4` when it reaps the process. This includes
+the processes the job started and waited for, e.g. the generator behind a wrapper script. At the end of the event
+loop it logs:
+
+```
+KKMCeeGen.KKMCee  INFO Job 0: user CPU 9.09 s, system CPU 0.50 s
+...
+KKMCeeGen.KKMCee  INFO External generator CPU time, not included in Gaudi's timing: user 27.2 s, system 1.6 s (sum over jobs)
+```
+
+With `StoreResourceUsage = True` (default), the per-job values in seconds are also stored in the metadata of the
+output file as `<tool name>.UserCPUTime` and `<tool name>.SystemCPUTime` (e.g. `KKMCeeGen.KKMCee.UserCPUTime`), one
+entry per job. This needs the tool to be the signal or pileup provider of a `GenAlg`; see
+[Implementation notes](#implementation-notes).
+
+Peak memory is not reported. On Linux, the maximum resident set size of a process started from Gaudi begins at the
+memory high-water mark of the Gaudi process (a 4 kB shell script reports about 1 GB), so it says nothing about the
+generator. If you need it, measure it inside the wrapper script, e.g. `/usr/bin/time -f %M generator ...`, since
+processes started by the small wrapper are not affected.
+
 Tests
 -----
 
@@ -263,7 +293,7 @@ The tests are in `k4Gen/CMakeLists.txt` and run with `ctest -R "ExternalGen|Whiz
 
 | Test | Checks |
 | ---- | ------ |
-| `ExternalGenDummy{File,Fifo}` + `...Check` | 10 events end up in EDM4hep with a μ+μ- pair and the generator metadata (`tests/check_external_output.py`) |
+| `ExternalGenDummy{File,Fifo}` + `...Check` | 10 events end up in EDM4hep with a μ+μ- pair, the generator metadata and the per-job CPU time metadata (`tests/check_external_output.py`; the Whizard and KKMCee checks verify the CPU metadata too) |
 | `ExternalGenDummy{File,Fifo}ExitCode` | A generator exiting with code 3 fails the job with that code in the message |
 | `ExternalGenDummy{File,Fifo}TooFewEvents` | A generator writing 5 of 10 events fails the job |
 | `ExternalGenDummy{File,Fifo}Jobs3` + `...Check` | 10 events from 3 parallel jobs: job *i* ran with seed 42+*i* and the events arrive round robin (the dummy's event numbers are `seed*1000 + i`) |
@@ -290,6 +320,13 @@ Implementation notes
   from the pipe. File mode still uses `deduce_reader`.
 - **Opening the pipe** blocks until the generator opens it for writing. The tool opens it in a background task and
   meanwhile checks whether the generator has exited, so a generator that fails early cannot hang the job.
+- **End of the run:** the tool's `stop()`, which Gaudi calls right after the event loop, checks for leftover events,
+  waits for the jobs to exit, checks their status and logs their CPU time. Storing that as metadata cannot happen
+  there, because k4FWCore refuses metadata while the job is still running. A tool's own `finalize()` is too late,
+  because tools are finalized after the `Writer` has written the output file and its metadata. `IHepMCProviderTool`
+  therefore has an optional `putMetadata()` (by default a no-op), which `GenAlg::finalize()` calls for its signal and
+  pileup providers, inside that window. Other providers can use it for metadata that is only known at the end of
+  the run.
 - **Units:** events are converted to GeV and mm with the helper shared with `HepMCFileReader` (`HepMCUnitsHelper.h`).
 - **Metadata:** if the generator's file carries no tool information, the tool adds `GeneratorName` and
   `GeneratorVersion` to the event's `GenRunInfo`. `HepMCToEDMConverter` stores these as metadata.

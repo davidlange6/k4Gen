@@ -3,12 +3,16 @@
 the file has the expected number of events, every event has a final-state (generator
 status 1) mu+ and mu-, and the metadata names the generator.
 
-Usage: check_external_output.py <edm4hep_file> <n_events> <generator_name> [<n_jobs> <seed>]
+Usage: check_external_output.py <edm4hep_file> <n_events> <generator_name>
+                                [--jobs N --seed S] [--cpu-metadata TOOL [--jobs N]]
 
-With <n_jobs> and <seed> (for tests/dummy_generator.sh, whose event numbers are seed * 1000 + i)
-it also checks that job j ran with seed + j and that the events were read from the jobs in turn.
+--jobs/--seed (for tests/dummy_generator.sh, whose event numbers are seed * 1000 + i): also check
+that job j ran with seed + j and that the events were read from the jobs in turn.
+--cpu-metadata TOOL: also check that the metadata has TOOL.UserCPUTime and TOOL.SystemCPUTime,
+one non-negative value per job (TOOL is the full Gaudi name of the ExternalGeneratorTool).
 """
 
+import argparse
 import sys
 
 from podio import reading
@@ -39,10 +43,19 @@ def expected_event_numbers(n_events, n_jobs, seed):
     return numbers
 
 
-file_name, expected_events, generator = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+parser.add_argument("file")
+parser.add_argument("n_events", type=int)
+parser.add_argument("generator")
+parser.add_argument("--jobs", type=int, default=1, help="Number of generator jobs")
+parser.add_argument("--seed", type=int, default=None, help="Base seed: check the dummy's event numbers")
+parser.add_argument("--cpu-metadata", default=None, metavar="TOOL", help="Check the CPU time metadata of TOOL")
+args = parser.parse_args()
+
+file_name, expected_events, generator = args.file, args.n_events, args.generator
 expected_numbers = None
-if len(sys.argv) > 5:
-    expected_numbers = expected_event_numbers(expected_events, int(sys.argv[4]), int(sys.argv[5]))
+if args.seed is not None:
+    expected_numbers = expected_event_numbers(expected_events, args.jobs, args.seed)
 reader = reading.get_reader(file_name)
 
 n_events = 0
@@ -69,4 +82,17 @@ tools = as_list(metadata.get_parameter("GeneratorToolNames"))
 if generator not in tools:
     fail(f"GeneratorToolNames {tools} does not contain {generator}")
 
-print(f"check_external_output: OK: {n_events} events with a mu+ mu- pair, tools {tools}")
+cpu_summary = ""
+if args.cpu_metadata:
+    for kind in ("UserCPUTime", "SystemCPUTime"):
+        name = f"{args.cpu_metadata}.{kind}"
+        if name not in metadata.parameters:
+            fail(f"metadata parameter {name} is missing")
+        value = metadata.get_parameter(name)
+        # podio returns a single value for a vector parameter with one entry
+        values = [value] if isinstance(value, (int, float)) else list(value)
+        if len(values) != args.jobs or any(v < 0 for v in values):
+            fail(f"{name} = {values}, expected {args.jobs} non-negative values")
+        cpu_summary += f", {kind} {[round(v, 2) for v in values]}"
+
+print(f"check_external_output: OK: {n_events} events with a mu+ mu- pair, tools {tools}{cpu_summary}")

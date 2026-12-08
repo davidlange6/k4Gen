@@ -100,7 +100,8 @@ foreach(_mode File Fifo)
 
   add_test(NAME ExternalGenDummy${_mode}Check
            WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
-           COMMAND python3 ${CMAKE_CURRENT_LIST_DIR}/tests/check_external_output.py output_dummy_${_mode}.root 10 DummyGenerator 1 42
+           COMMAND python3 ${CMAKE_CURRENT_LIST_DIR}/tests/check_external_output.py output_dummy_${_mode}.root 10 DummyGenerator
+                   --seed 42 --cpu-metadata DummyGen.DummyGenerator
           )
   set_test_env(ExternalGenDummy${_mode}Check)
   set_tests_properties(ExternalGenDummy${_mode}Check PROPERTIES FIXTURES_REQUIRED external_dummy_${_mode})
@@ -135,7 +136,8 @@ foreach(_mode File Fifo)
 
   add_test(NAME ExternalGenDummy${_mode}Jobs3Check
            WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
-           COMMAND python3 ${CMAKE_CURRENT_LIST_DIR}/tests/check_external_output.py output_dummy_${_mode}_jobs3.root 10 DummyGenerator 3 42
+           COMMAND python3 ${CMAKE_CURRENT_LIST_DIR}/tests/check_external_output.py output_dummy_${_mode}_jobs3.root 10 DummyGenerator
+                   --jobs 3 --seed 42 --cpu-metadata DummyGen.DummyGenerator
           )
   set_test_env(ExternalGenDummy${_mode}Jobs3Check)
   set_tests_properties(ExternalGenDummy${_mode}Jobs3Check PROPERTIES FIXTURES_REQUIRED external_dummy_jobs3_${_mode})
@@ -168,6 +170,7 @@ if(WHIZARD_EXECUTABLE)
     add_test(NAME WhizardExternal${_mode}Check
              WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
              COMMAND python3 ${CMAKE_CURRENT_LIST_DIR}/tests/check_external_output.py output_whizard_${_mode}.root 10 Whizard
+                     --cpu-metadata WhizardGen.Whizard
             )
     set_test_env(WhizardExternal${_mode}Check)
     set_tests_properties(WhizardExternal${_mode}Check PROPERTIES FIXTURES_REQUIRED whizard_external_${_mode})
@@ -187,6 +190,7 @@ if(WHIZARD_EXECUTABLE)
   add_test(NAME WhizardExternalFifoJobs3Check
            WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
            COMMAND python3 ${CMAKE_CURRENT_LIST_DIR}/tests/check_external_output.py output_whizard_Fifo_jobs3.root 10 Whizard
+                   --jobs 3 --cpu-metadata WhizardGen.Whizard
           )
   set_test_env(WhizardExternalFifoJobs3Check)
   set_tests_properties(WhizardExternalFifoJobs3Check PROPERTIES FIXTURES_REQUIRED whizard_external_jobs3)
@@ -197,8 +201,8 @@ endif()
 #--- ExternalGeneratorTool with KKMCee, if it is available
 find_program(KKMCEE_EXECUTABLE KKMCee)
 if(KKMCEE_EXECUTABLE)
-  # add_kkmc_test(<name> <output file> <k4run arguments...>): the run plus two checks
-  function(add_kkmc_test _name _output)
+  # add_kkmc_test(<name> <output file> <number of jobs> <k4run arguments...>): the run plus two checks
+  function(add_kkmc_test _name _output _jobs)
     add_test(NAME KKMCExternal${_name}
              WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
              COMMAND k4run ${CMAKE_CURRENT_LIST_DIR}/options/externalGenerator_kkmc.py ${ARGN}
@@ -212,6 +216,7 @@ if(KKMCEE_EXECUTABLE)
     add_test(NAME KKMCExternal${_name}Check
              WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
              COMMAND python3 ${CMAKE_CURRENT_LIST_DIR}/tests/check_external_output.py ${_output} 10 KKMCee
+                     --jobs ${_jobs} --cpu-metadata KKMCeeGen.KKMCee
             )
     set_test_env(KKMCExternal${_name}Check)
     set_tests_properties(KKMCExternal${_name}Check PROPERTIES FIXTURES_REQUIRED kkmc_external_${_name})
@@ -225,9 +230,9 @@ if(KKMCEE_EXECUTABLE)
     set_tests_properties(KKMCExternal${_name}WeightsCheck PROPERTIES FIXTURES_REQUIRED kkmc_external_${_name})
   endfunction()
 
-  add_kkmc_test(File output_kkmc_File.root --externalMode File)
-  add_kkmc_test(Fifo output_kkmc_Fifo.root --externalMode Fifo)
-  add_kkmc_test(FifoJobs3 output_kkmc_Fifo_jobs3.root --externalMode Fifo --jobs 3)
+  add_kkmc_test(File output_kkmc_File.root 1 --externalMode File)
+  add_kkmc_test(Fifo output_kkmc_Fifo.root 1 --externalMode Fifo)
+  add_kkmc_test(FifoJobs3 output_kkmc_Fifo_jobs3.root 3 --externalMode Fifo --jobs 3)
 else()
   message(STATUS "KKMCee not found: the KKMCExternal tests are not added")
 endif()
